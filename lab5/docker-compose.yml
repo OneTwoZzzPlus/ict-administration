@@ -1,0 +1,13 @@
+name: lab5
+
+services:
+  app:
+    build: ./app
+    container_name: app
+    ports:
+      - "8000:8000"
+    volumes:
+      - app-data:/data
+
+volumes:
+  app-data:
