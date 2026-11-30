@@ -308,3 +308,122 @@ server {
 ![2-app-tls](./graphics/2-app-tls.png)
 
 ### Правила доступа
+
+#### Правило 1 - закрываем всю внутрянку
+
+Закрываем снаружи все, что не нужно: убираем из [`docker-compose.yml`](./docker-compose.yml) все ports наружу.
+
+#### Правило 2 - ограничиваем доступ к админской зоне
+
+Закрепим подсеть Docker в конфигурации [`docker-compose.yml`](./docker-compose.yml).
+
+```yml
+networks:
+    default:
+        ipam:
+            config:
+                - subnet: 172.30.0.0/24
+```
+
+Добавим конфигурацию [`nginx/snippets/internal-only.conf`](./nginx/snippets/internal-only.conf) для фильтрации запросов вне сети Docker и хоста.
+
+```nginx
+allow 172.30.0.1;
+allow 127.0.0.1;
+deny all;
+```
+
+Теперь включим этот фильтр в обработчики для `gitlab.local/admin`, `keycloak.local/admin` и `keycloak.local/realms/master`.
+
+```nginx
+location ~ ^/admin(/|$) {
+    include snippets/internal-only.conf;
+    set $upstream http://gitlab:80;
+    proxy_pass $upstream;
+    include snippets/proxy.conf;
+}
+```
+
+> Через админку управляют пользователями, настройками инстанса и раннерами, то есть доступом к коду и секретам всех пайплайнов, поэтому фильтр по адресу срабатывает до приложения и закрывает её, даже если пароль root слабый или утёк.
+
+```nginx
+location /realms/master {
+    include snippets/internal-only.conf;
+    set $upstream http://keycloak:8080;
+    proxy_pass $upstream;
+    include snippets/proxy.conf;
+}
+
+location ~ ^/admin(/|$) {
+    include snippets/internal-only.conf;
+    set $upstream http://keycloak:8080;
+    proxy_pass $upstream;
+    include snippets/proxy.conf;
+}
+```
+
+> Master-realm управляет всем Keycloak, а значит и входом во все остальные сервисы: его компрометация позволяет войти под любым пользователем, поэтому снаружи он закрыт полностью.
+
+Проверяем работу блокировки, открываем с хоста - работает.
+
+![2-admin-allow](./graphics/2-admin-allow.png)
+
+Открываем с виртуальной машины, записав в `/etc/hosts` строку `192.168.56.1 gitlab.local` - блокирует.
+
+![2-admin-deny](./graphics/2-admin-deny.png)
+
+Nginx закрывает соединения с внешних адресов с ошибкой 403.
+
+> [!WARNING]
+> На тестах с другого хоста случилась интересная ситуация, стоившая мне получаса разирательств.
+>
+> Я запускаю первую попавшуюся **виртуалку** с настроенной виртуально сетью vboxnet0 до хоста и **вдруг приложение перестает открываться**.
+> Оказалось, у меня на хосте все это время не мог подняться k3s, потому что он ждал возвращения той самой сети vboxnet0.
+> Как только сеть и запущенная виртуалка с k3s-agent поднялась, а я перезагрузил nginx контейнер, **k3s перехватил порты**.
+> Стартовал умиравший k3s кластер, вытеснив стенд с лабой с портов на 0.0.0.0!
+>
+> До чего живучий этот kubernetes...
+
+#### Правило 3 - ставим rate limiting на страницу логина
+
+Добавляем настройку лимитов [`nginx/conf.d/00-limits.conf`](./nginx/conf.d/00-limits.conf)
+
+```nginx
+map $request_method $login_key {
+    POST    $binary_remote_addr;
+    default "";
+}
+limit_req_zone $login_key zone=login:10m rate=5r/m;
+limit_req_status 429;
+```
+
+Теперь включим rate limiting в обработчики для `gitlab.local/users/sign_in` и `keycloak.local/realms/lab/login-actions/authenticate`.
+
+```nginx
+location = /users/sign_in {
+    limit_req zone=login burst=5 nodelay;
+    set $upstream http://gitlab:80;
+    proxy_pass $upstream;
+    include snippets/proxy.conf;
+}
+```
+
+> Форма входа открыта всем по определению, и лимит в nginx отсекает перебор паролей до того, как запросы дойдут до GitLab и его дорогой проверки пароля.
+
+```nginx
+location = /realms/lab/login-actions/authenticate {
+    limit_req zone=login burst=5 nodelay;
+    set $upstream http://keycloak:8080;
+    proxy_pass $upstream;
+    include snippets/proxy.conf;
+}
+```
+
+> В Keycloak защита от перебора по умолчанию выключена, поэтому лимит в nginx остаётся единственным барьером на пути подбора паролей.
+
+Проверяем rate limiting, сделаем нескеолько запросов, типа "перебираем пароль".
+Спустя несколько запросов ошибка формата запроса 422 превращается в 429 (too many requests).
+
+![2-rate-limiting](./graphics/2-rate-limiting.png)
+
+## Часть 3 — CI/CD: статические и динамические раннеры

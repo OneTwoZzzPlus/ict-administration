@@ -84,6 +84,12 @@ services:
       - ./nginx/certs/server.crt:/etc/grafana/certs/server.crt:ro
       - grafana-data:/var/lib/grafana
 
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
 volumes:
   app-data:
   gitlab-config:
