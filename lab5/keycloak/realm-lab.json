@@ -11,11 +11,11 @@
             "secret": "${GITLAB_OIDC_SECRET}",
             "standardFlowEnabled": true,
             "directAccessGrantsEnabled": false,
-            "rootUrl": "http://gitlab.local:8929",
+            "rootUrl": "https://gitlab.local",
             "redirectUris": [
-                "http://gitlab.local:8929/users/auth/openid_connect/callback"
+                "https://gitlab.local/users/auth/openid_connect/callback"
             ],
-            "webOrigins": ["http://gitlab.local:8929"]
+            "webOrigins": ["https://gitlab.local"]
         },
         {
             "clientId": "grafana",
@@ -25,9 +25,9 @@
             "secret": "${GRAFANA_OIDC_SECRET}",
             "standardFlowEnabled": true,
             "directAccessGrantsEnabled": false,
-            "rootUrl": "http://grafana.local:3000",
-            "redirectUris": ["http://grafana.local:3000/login/generic_oauth"],
-            "webOrigins": ["http://grafana.local:3000"]
+            "rootUrl": "https://grafana.local",
+            "redirectUris": ["https://grafana.local/login/generic_oauth"],
+            "webOrigins": ["https://grafana.local"]
         }
     ],
     "users": [

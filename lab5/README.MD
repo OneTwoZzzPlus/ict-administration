@@ -8,7 +8,7 @@
 > Добавьте в `/etc/hosts` машины следующую строку:
 >
 > ```txt
-> 127.0.0.1 keycloak.local gitlab.local registry.gitlab.local grafana.local
+> 127.0.0.1 keycloak.local gitlab.local registry.gitlab.local grafana.local app.local
 > ```
 >
 > Скопируйте и заполните `.env`:
@@ -16,6 +16,14 @@
 > ```bash
 > cp .env.example .env
 > ```
+>
+> Сгенерируйте сертификаты:
+>
+> ```bash
+> nginx/gen-certs.sh
+> ```
+>
+> Загрузите crt в браузер, например, <chrome://settings/certificates>:
 >
 > Запустите стенд:
 >
@@ -55,7 +63,7 @@ Keycloak требует единый адрес обращения к серви
 А на хосте нужно прописать все необходимые адреса в `/etc/hosts`.
 
 ```txt
-127.0.0.1 keycloak.local gitlab.local registry.gitlab.local grafana.local
+127.0.0.1 keycloak.local gitlab.local registry.gitlab.local grafana.local app.local
 ```
 
 > [!WARNING]
@@ -140,3 +148,163 @@ sequenceDiagram
 Попадаем на домашнюю страницу GitLab авторизованными.
 
 ![1-grafana-3-home](./graphics/1-grafana-3-home.png)
+
+## Часть 2 — nginx как рубеж перед GitLab
+
+### Сертификация
+
+Для начала создадим ключ и сертификат, создадим единый самоподписанный для всех используемых адресов.
+Для воспроизводимости лабы напишем идемпотентный скрипт создания сертификатов [`nginx/gen-certs.sh`](./nginx/gen-certs.sh).
+Скрипт находит рабочую директорию, проверяет наличие сертификатов, подписывает их.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+# certs directory path
+certs_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/certs"
+
+# idempotence
+if [[ -e "$certs_dir/server.crt" && "${1:-}" != "--force" ]]; then
+  echo "The certificates are already in $certs_dir (to regenerate: --force)"
+  exit 0
+fi
+
+mkdir -p "$certs_dir"
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+  -keyout "$certs_dir/server.key" \
+  -out "$certs_dir/server.crt" \
+  -subj "/CN=gitlab.local" \
+  -addext "subjectAltName=DNS:gitlab.local,DNS:registry.gitlab.local,DNS:keycloak.local,DNS:grafana.local,DNS:app.local"
+
+chmod 600 "$certs_dir/server.key"
+echo "Completed: $certs_dir"
+```
+
+### Reverse proxy с TLS-терминацией
+
+Настроим сервисы согласно схеме.
+
+```mermaid
+flowchart LR
+    U["Браузер"]
+
+    subgraph docker["docker-сеть"]
+        N["nginx<br/>TLS, редирект 80 → 443"]
+        G["GitLab<br/>client: gitlab"]
+        F["Grafana<br/>client: grafana"]
+        K["Keycloak<br/>realm: lab"]
+        A["Приложение"]
+    end
+
+    U -->|"https://*.local<br/>443"| N
+    N -->|"gitlab.local"| G
+    N -->|"grafana.local"| F
+    N -->|"keycloak.local"| K
+    N -->|"app.local"| A
+    G -.->|"OIDC: код → токен<br/>(через nginx)"| K
+    F -.->|"OIDC: код → токен<br/>(через nginx)"| K
+```
+
+> _Cплошные стрелки - путь запросов от браузера, пунктирные - GitLab и Grafana._
+
+Сперва, настроим стенд в [`docker-compose.yml`](./docker-compose.yml).
+Добавим nginx, привяжем к нему все `*.local` адреса.
+Переведем все пути Keycloak на корректные `https://*.local` через nginx, в том числе в конфигурациях
+[`gitlab/gitlab.rb`](./gitlab/gitlab.rb) и [`keycloak/realm-lab.json`](./keycloak/realm-lab.json).
+
+```yml
+services:
+    nginx:
+        image: nginx:1.31.10-alpine
+        container_name: nginx
+        ports:
+            - "80:80"
+            - "443:443"
+        networks:
+            default:
+                aliases:
+                    - app.local
+                    - keycloak.local
+                    - gitlab.local
+                    - registry.gitlab.local
+                    - grafana.local
+        volumes:
+            - ./nginx/snippets:/etc/nginx/snippets:ro
+            - ./nginx/conf.d:/etc/nginx/conf.d:ro
+            - ./nginx/certs:/etc/nginx/certs:ro
+```
+
+Рассмотрим конфигурацию Nginx.
+
+```tree
+nginx/
+├── certs
+│   ├── server.crt        # gitignore
+│   └── server.key        # gitignore
+├── conf.d
+│   ├── 00-redirect.conf  # 80->443
+│   ├── app.conf
+│   ├── gitlab.conf
+│   ├── grafana.conf
+│   └── keycloak.conf
+├── snippets
+│   ├── proxy.conf
+│   └── tls.conf
+└── gen-certs.sh
+```
+
+Все сервисы настроены одинаково, используют общие настройки proxy и tls из [`nginx/snippets/`](./nginx/snippets/).
+Для примера рассмотрим [`nginx/conf.d/app.conf`](./nginx/conf.d/app.conf).
+
+```nginx
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name app.local;
+
+    include snippets/tls.conf;
+
+    location / {
+        set $upstream http://app:8000;
+        proxy_pass $upstream;
+        include snippets/proxy.conf;
+    }
+}
+```
+
+Итерация 1
+
+> [!WARNING]
+> Nginx падает на этапе запуска контейнера `failed to bind host port 0.0.0.0:80/tcp: address already in use`.
+> Порт 80 занят. Смотрим использование портов: предустановленный Apache украл 80 порт.
+> Казним сервис apache2 на хосте: `systemctl stop apache2 && systemctl disable apache2`.
+
+Итерация 2
+
+> [!WARNING]
+> Gitlab упал, смотрим логи: `FATAL: <...> Read-only file system @ apply2files - /etc/gitlab/trusted-certs/lab.crt`.
+> Gitlab ругается на права доступа, так как хочет ограничить их для сертификата, а он read-only.
+> Монтируем сертификат без `:ro`.
+
+Итерация 3
+
+> [!WARNING]
+> Nginx упал, смотрим логи: `nginx: [emerg] host not found in upstream "app" in /etc/nginx/conf.d/app.conf:9`
+> Nginx не может разрешить адреса сервисов: проблема при запуске и перезапуске контейнеров.
+> Включаем резолвер динамически с кешем в 10 секунд: `resolver 127.0.0.11 valid=10s;` в [`nginx/snippets/proxy.conf`](./nginx/snippets/proxy.conf)
+
+### Демонстрация tls соединения
+
+Сертификат импортируем [в браузер](chrome://settings/certificates).
+
+![2-browser-crt](./graphics/2-browser-crt.png)
+
+Теперь все домены открываются через https, например, GitLab и app.
+
+![2-gitlab-tls](./graphics/2-gitlab-tls.png)
+
+![2-app-tls](./graphics/2-app-tls.png)
+
+### Правила доступа

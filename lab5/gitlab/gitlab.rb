@@ -1,4 +1,6 @@
-external_url 'http://gitlab.local:8929'
+external_url 'https://gitlab.local'
+nginx['listen_port'] = 80
+nginx['listen_https'] = false
 
 puma['worker_processes'] = 0
 sidekiq['concurrency'] = 10
@@ -15,21 +17,21 @@ gitlab_rails['omniauth_providers'] = [
       name: 'openid_connect',
       scope: ['openid', 'profile', 'email'],
       response_type: 'code',
-      issuer: 'http://keycloak.local:8080/realms/lab',
+      issuer: 'https://keycloak.local/realms/lab',
       discovery: false,
       uid_field: 'preferred_username',
       pkce: true,
       client_options: {
         identifier: 'gitlab',
         secret: ENV['GITLAB_OIDC_SECRET'],
-        redirect_uri: 'http://gitlab.local:8929/users/auth/openid_connect/callback',
-        scheme: 'http',
+        redirect_uri: 'https://gitlab.local/users/auth/openid_connect/callback',
+        scheme: 'https',
         host: 'keycloak.local',
-        port: 8080,
-        authorization_endpoint: 'http://keycloak.local:8080/realms/lab/protocol/openid-connect/auth',
-        token_endpoint: 'http://keycloak.local:8080/realms/lab/protocol/openid-connect/token',
-        userinfo_endpoint: 'http://keycloak.local:8080/realms/lab/protocol/openid-connect/userinfo',
-        jwks_uri: 'http://keycloak.local:8080/realms/lab/protocol/openid-connect/certs'
+        port: 443,
+        authorization_endpoint: 'https://keycloak.local/realms/lab/protocol/openid-connect/auth',
+        token_endpoint: 'https://keycloak.local/realms/lab/protocol/openid-connect/token',
+        userinfo_endpoint: 'https://keycloak.local/realms/lab/protocol/openid-connect/userinfo',
+        jwks_uri: 'https://keycloak.local/realms/lab/protocol/openid-connect/certs'
       }
     }
   }
