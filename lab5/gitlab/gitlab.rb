@@ -2,10 +2,21 @@ external_url 'https://gitlab.local'
 nginx['listen_port'] = 80
 nginx['listen_https'] = false
 
+registry_external_url 'https://registry.gitlab.local'
+registry_nginx['listen_port'] = 5050
+registry_nginx['listen_https'] = false
+registry_nginx['proxy_set_headers'] = {
+  'X-Forwarded-Proto' => 'https',
+  'X-Forwarded-Ssl'   => 'on'
+}
+
+
 puma['worker_processes'] = 0
 sidekiq['concurrency'] = 10
 
 gitlab_rails['initial_root_password'] = ENV['GITLAB_ROOT_PASSWORD']
+
+gitlab_rails['gitlab_shell_ssh_port'] = 2222
 
 gitlab_rails['omniauth_enabled'] = true
 gitlab_rails['omniauth_allow_single_sign_on'] = ['openid_connect']

@@ -570,10 +570,12 @@ if [[ ! -e "$certs_dir/server.crt" ]]; then
   exit 1
 fi
 
-target=/etc/docker/certs.d/registry.gitlab.local
-sudo mkdir -p "$target"
-sudo cp "$certs_dir/server.crt" "$target/ca.crt"
-echo "Docker host now trusts registry.gitlab.local ($target/ca.crt)"
+for host in registry.gitlab.local gitlab.local; do
+  target="/etc/docker/certs.d/$host"
+  sudo mkdir -p "$target"
+  sudo cp "$certs_dir/server.crt" "$target/ca.crt"
+  echo "Docker host now trusts $host ($target/ca.crt)"
+done
 ```
 
 #### Конфигурация runners
@@ -627,3 +629,17 @@ exec gitlab-runner run --working-directory=/home/gitlab-runner
 В интерфейсе GitLab <https://gitlab.local/admin/runners> видим, что раннеры online.
 
 ![3-runners-online](./graphics/3-runners-online.png)
+
+### Шаг 2. Решаем, какой раннер под какие задачи
+
+**Статический раннер** получает все задачи, связанные с Docker хоста (ограничение) и коротким временем работы (преимущество).
+
+- Сборка и публикация образа - кеш слоёв в демоне Docker хранится между запусками и есть доступ к docker.sock.
+- Линтер - линт идет очень быстро, создание подов замедлит задачу.
+
+**Динамический раннер** получает задачи, объем которых заранее неизвестен и может вызвать пиковую нагрузку, или те, что хорошо параллелятся.
+
+- Тесты - объем между проектами сильно различается, легко выполнять параллельно, так как они независимы.
+- Сканирование зависимостей, _поиск секретов_ - необходимость в чистом окружении для анализа чужого кода.
+- _Интеграционный тест_ - полный запуск в чистом окружении и проверка работоспособности.
+- _Сканирование уязвимостей образа_ - тяжелая пиковая нагрузка.

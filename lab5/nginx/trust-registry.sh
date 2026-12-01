@@ -9,7 +9,9 @@ if [[ ! -e "$certs_dir/server.crt" ]]; then
   exit 1
 fi
 
-target=/etc/docker/certs.d/registry.gitlab.local
-sudo mkdir -p "$target"
-sudo cp "$certs_dir/server.crt" "$target/ca.crt"
-echo "Docker host now trusts registry.gitlab.local ($target/ca.crt)"
+for host in registry.gitlab.local gitlab.local; do
+  target="/etc/docker/certs.d/$host"
+  sudo mkdir -p "$target"
+  sudo cp "$certs_dir/server.crt" "$target/ca.crt"
+  echo "Docker host now trusts $host ($target/ca.crt)"
+done
