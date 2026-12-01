@@ -9,7 +9,7 @@
 # 3. git add, git commit, git push в gitlab.local.
 #
 # Проект в GitLab создаётся самим первым push (push-to-create), интерфейс не нужен.
-# Переопределяется переменными: SRC, DEST, PROJECT.
+# Переопределяется переменными: SRC, DEST, PROJECT; FORCE=1 включает принудительный push.
 set -euo pipefail
 
 # при любой ошибке: какая строка, какая команда, какой код возврата
@@ -62,7 +62,9 @@ fi
 
 echo "[4/4] push to https://gitlab.local/${project}"
 # пароль отдаём через временный credential helper: в .git/config он не попадает
+push_args=(-u origin main)
+[[ "${FORCE:-}" == "1" ]] && push_args=(--force "${push_args[@]}")   # FORCE=1: перезаписать историю в GitLab
 g -c credential.helper='!f() { echo username=root; echo "password=${GITLAB_ROOT_PASSWORD}"; }; f' \
-  push -u origin main
+  push "${push_args[@]}"
 
 echo "Pushed: https://gitlab.local/${project}"
