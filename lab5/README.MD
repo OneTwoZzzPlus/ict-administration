@@ -624,6 +624,6 @@ exec gitlab-runner run --working-directory=/home/gitlab-runner
 
 #### Проверка работы раннеров
 
-В интерфейсе GitLab видим, что раннеры online.
+В интерфейсе GitLab <https://gitlab.local/admin/runners> видим, что раннеры online.
 
 ![3-runners-online](./graphics/3-runners-online.png)
