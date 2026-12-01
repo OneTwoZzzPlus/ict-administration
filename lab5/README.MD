@@ -23,6 +23,12 @@
 > nginx/gen-certs.sh
 > ```
 >
+> Загрузите crt в Docker:
+>
+> ```bash
+> nginx/trust-registry.sh
+> ```
+>
 > Загрузите crt в браузер, например, <chrome://settings/certificates>:
 >
 > Запустите стенд:
@@ -427,3 +433,197 @@ location = /realms/lab/login-actions/authenticate {
 ![2-rate-limiting](./graphics/2-rate-limiting.png)
 
 ## Часть 3 — CI/CD: статические и динамические раннеры
+
+### Шаг 1. Поднимаем раннеры
+
+Настроим стенд в [`docker-compose.yml`](./docker-compose.yml) в соответствии со схемой.
+
+```mermaid
+flowchart LR
+    subgraph net_default["сеть default · 172.30.0.0/24"]
+        G["GitLab"]
+    end
+
+    N["nginx<br/>default: 172.30.0.10<br/>ci: 172.31.0.10"]
+
+    subgraph net_ci["сеть ci · 172.31.0.0/24"]
+        RS["runner-static"]
+        RK["runner-k8s"]
+        K["k3s"]
+        J["контейнеры задач"]
+    end
+
+    RS -->|"https://gitlab.local"| N
+    RK -->|"https://gitlab.local"| N
+    N -->|"http"| G
+    RK -->|"API 6443"| K
+    K --> N
+    RS -.->|"docker.sock: создаёт"| J
+    J --> N
+```
+
+> _Сплошные стрелки — сетевые запросы внутри Docker-сетей, пунктирные — обращения через `docker.sock`._
+
+- Static runner имеет доступ к docker.sock, чтобы можно было собирать другие контейнеры.
+- Dynamic runner использует отдельный контейнер с k3s, в котором под каждую задачу создаётся одноразовый под.
+- Runners изолируются в сеть ci и могут обращаться к GitLab только через Nginx.
+
+> [!NOTE]
+> Тут пришлось отступить: `docker.sock` даёт root на хосте и обходит сетевую изоляцию `ci`.
+> Однако без него сборку контейнеров организовать становится намного сложнее, а в рамках лабы усложнять ещё сильнее нет смысла.
+
+![3-network](./graphics/3-network.png)
+
+```yml
+services:
+    nginx:
+        image: nginx:1.31.10-alpine
+        container_name: nginx
+        ports:
+            - "80:80"
+            - "443:443"
+        networks:
+            default:
+                ipv4_address: 172.30.0.10
+                aliases:
+                    - app.local
+                    - keycloak.local
+                    - gitlab.local
+                    - registry.gitlab.local
+                    - grafana.local
+            ci:
+                ipv4_address: 172.31.0.10
+                aliases:
+                    - gitlab.local
+                    - registry.gitlab.local
+
+    gitlab-runner-static:
+        image: gitlab/gitlab-runner:alpine-v19.5.3
+        container_name: gitlab-runner-static
+        networks: [ci]
+        entrypoint: ["/bin/sh", "/runners/entrypoint.sh"]
+        environment:
+            RUNNER_TOKEN_FILE: /tokens/static
+            CONFIG_TEMPLATE: /runners/static.toml
+        volumes:
+            - ./runners:/runners:ro
+            - ./nginx/certs/server.crt:/etc/gitlab-runner/certs/gitlab.local.crt:ro
+            - /var/run/docker.sock:/var/run/docker.sock
+            - runner-tokens:/tokens:ro
+
+    k3s:
+        image: rancher/k3s:v1.37.2-k3s1
+        container_name: k3s
+        networks: [ci]
+        privileged: true
+        command: server --disable traefik --disable metrics-server --tls-san k3s
+        environment:
+            K3S_KUBECONFIG_OUTPUT: /output/kubeconfig.yaml
+            K3S_KUBECONFIG_MODE: "644"
+        tmpfs:
+            - /run
+            - /var/run
+        volumes:
+            - k3s-data:/var/lib/rancher/k3s
+            - k3s-output:/output
+
+    gitlab-runner-k8s:
+        image: gitlab/gitlab-runner:alpine-v19.5.3
+        container_name: gitlab-runner-k8s
+        networks: [ci]
+        entrypoint: ["/bin/sh", "/runners/entrypoint.sh"]
+        environment:
+            RUNNER_TOKEN_FILE: /tokens/dynamic
+            CONFIG_TEMPLATE: /runners/k8s.toml
+        K3S_KUBECONFIG: /k3s-output/kubeconfig.yaml
+        volumes:
+            - ./runners:/runners:ro
+            - ./nginx/certs/server.crt:/etc/gitlab-runner/certs/gitlab.local.crt:ro
+            - runner-tokens:/tokens:ro
+            - k3s-output:/k3s-output:ro
+
+networks:
+    default:
+        ipam:
+            config:
+                - subnet: 172.30.0.0/24
+    ci:
+        ipam:
+            config:
+                - subnet: 172.31.0.0/24
+```
+
+#### Сертификация сети Docker
+
+_Демону Docker хоста_ нужны сертификаты, чтобы делать docker push в registry (из-за socket binding).
+Настроим сертификаты _на хосте_, для этого напишем простой скрипт [`nginx/trust-registry.sh`](./nginx/trust-registry.sh), который помещает сертификаты в Docker. Этот скрипт должен запускаться после генерации сертификатов [`nginx/gen-certs.sh`](./nginx/gen-certs.sh).
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+# certs directory path
+certs_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/certs"
+
+if [[ ! -e "$certs_dir/server.crt" ]]; then
+  echo "No certificate in $certs_dir: run nginx/gen-certs.sh first" >&2
+  exit 1
+fi
+
+target=/etc/docker/certs.d/registry.gitlab.local
+sudo mkdir -p "$target"
+sudo cp "$certs_dir/server.crt" "$target/ca.crt"
+echo "Docker host now trusts registry.gitlab.local ($target/ca.crt)"
+```
+
+#### Конфигурация runners
+
+Далее настроим [`runners/entrypoint.sh`](./runners/entrypoint.sh) скрипт для _запуска контейнеров_ runners, который подставляет из переменных окружения пути к токенам gitlab и подменяет сетевой адрес кластера k3s.
+
+```bash
+#!/bin/sh
+set -eu
+
+RUNNER_TOKEN=$(cat "${RUNNER_TOKEN_FILE}")
+
+sed "s|__RUNNER_TOKEN__|${RUNNER_TOKEN}|" "${CONFIG_TEMPLATE}" > /etc/gitlab-runner/config.toml
+
+# k8s-only: wait kubeconfig from k3s, replace address
+if [ -n "${K3S_KUBECONFIG:-}" ]; then
+  until [ -s "${K3S_KUBECONFIG}" ]; do
+    echo "waiting for k3s kubeconfig..."; sleep 2
+  done
+  sed 's|https://127.0.0.1:6443|https://k3s:6443|' "${K3S_KUBECONFIG}" > /etc/gitlab-runner/kubeconfig.yaml
+  export KUBECONFIG=/etc/gitlab-runner/kubeconfig.yaml
+fi
+
+exec gitlab-runner run --working-directory=/home/gitlab-runner
+```
+
+Для самих runners используется стандартная toml конфигурация [`runners/static.toml`](./runners/static.toml) и [`runners/k8s.toml`](./runners/k8s.toml).
+
+#### Bootstrap раннеров в Gitlab
+
+> [!NOTE]
+> Я отвергаю всякие попытки инструкций заставить делать что-то через UI!
+
+Чтобы раннеры не приходилось регистрировать руками, пишем [`runners/bootstrap.sh`](./runners/bootstrap.sh) скрипт, который:
+
+- заходит в контейнер к GitLab через docker exec CLI,
+- создаёт токен администратора на сутки,
+- по нему создаёт раннеры через API,
+- удаляет токен администратора,
+- сохраняет в том `runner-tokens` полученные токены.
+
+Ставим на GitLab healthcheck, пароль root пользователя.
+Заворачиваем bootstrap-скрипт в `runners-bootstrap` контейнер без сети, с доступом `docker.sock`, в зависимости указываем здоровый GitLab.
+
+> [!WARNING]
+> Пароль root gitlab несколько раз не давал запустить конфигурацию: то короткий, то без нужных символов.
+> Тестировать его пригодность через UI я не стал целых три раза с мыслями: "ну теперь-то точно подойдет".
+
+#### Проверка работы раннеров
+
+В интерфейсе GitLab видим, что раннеры online.
+
+![3-runners-online](./graphics/3-runners-online.png)

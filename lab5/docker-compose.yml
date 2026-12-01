@@ -9,12 +9,18 @@ services:
       - "443:443"
     networks:
       default:
+        ipv4_address: 172.30.0.10
         aliases:
           - app.local
           - keycloak.local
           - gitlab.local
           - registry.gitlab.local
           - grafana.local
+      ci:
+        ipv4_address: 172.31.0.10
+        aliases:
+          - gitlab.local
+          - registry.gitlab.local
     volumes:
       - ./nginx/snippets:/etc/nginx/snippets:ro
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
@@ -52,12 +58,89 @@ services:
     environment:
       GITLAB_OMNIBUS_CONFIG: "from_file('/etc/omnibus_config.rb')"
       GITLAB_OIDC_SECRET: ${GITLAB_OIDC_SECRET}
+      GITLAB_ROOT_PASSWORD: ${GITLAB_ROOT_PASSWORD}
     volumes:
       - ./nginx/certs/server.crt:/etc/gitlab/trusted-certs/lab.crt
       - ./gitlab/gitlab.rb:/etc/omnibus_config.rb:ro
       - gitlab-config:/etc/gitlab
       - gitlab-logs:/var/log/gitlab
       - gitlab-data:/var/opt/gitlab
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/-/readiness"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
+
+  runners-bootstrap:
+    image: docker:27-cli
+    container_name: runners-bootstrap
+    user: root # access to docker.sock and volume
+    network_mode: none
+    entrypoint: ["/bin/sh", "/runners/bootstrap.sh"]
+    volumes:
+      - ./runners:/runners:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner-tokens:/tokens
+    depends_on:
+      nginx:
+        condition: service_started
+      gitlab:
+        condition: service_healthy
+    restart: "no"
+
+  gitlab-runner-static:
+    image: gitlab/gitlab-runner:alpine-v19.5.3
+    container_name: gitlab-runner-static
+    networks: [ci]
+    entrypoint: ["/bin/sh", "/runners/entrypoint.sh"]
+    environment:
+      RUNNER_TOKEN_FILE: /tokens/static
+      CONFIG_TEMPLATE: /runners/static.toml
+    volumes:
+      - ./runners:/runners:ro
+      - ./nginx/certs/server.crt:/etc/gitlab-runner/certs/gitlab.local.crt:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner-tokens:/tokens:ro
+    depends_on:
+      runners-bootstrap:
+        condition: service_completed_successfully
+
+  k3s:
+    image: rancher/k3s:v1.37.2-k3s1
+    container_name: k3s
+    networks: [ci]
+    privileged: true
+    command: server --disable traefik --disable metrics-server --tls-san k3s
+    environment:
+      K3S_KUBECONFIG_OUTPUT: /output/kubeconfig.yaml
+      K3S_KUBECONFIG_MODE: "644"
+    tmpfs:
+      - /run
+      - /var/run
+    volumes:
+      - k3s-data:/var/lib/rancher/k3s
+      - k3s-output:/output
+
+  gitlab-runner-k8s:
+    image: gitlab/gitlab-runner:alpine-v19.5.3
+    container_name: gitlab-runner-k8s
+    networks: [ci]
+    entrypoint: ["/bin/sh", "/runners/entrypoint.sh"]
+    environment:
+      RUNNER_TOKEN_FILE: /tokens/dynamic
+      CONFIG_TEMPLATE: /runners/k8s.toml
+      K3S_KUBECONFIG: /k3s-output/kubeconfig.yaml
+    volumes:
+      - ./runners:/runners:ro
+      - ./nginx/certs/server.crt:/etc/gitlab-runner/certs/gitlab.local.crt:ro
+      - runner-tokens:/tokens:ro
+      - k3s-output:/k3s-output:ro
+    depends_on:
+      runners-bootstrap:
+        condition: service_completed_successfully
+      k3s:
+        condition: service_started
 
   grafana:
     image: grafana/grafana:13.2
@@ -89,10 +172,17 @@ networks:
     ipam:
       config:
         - subnet: 172.30.0.0/24
+  ci:
+    ipam:
+      config:
+        - subnet: 172.31.0.0/24
 
 volumes:
   app-data:
   gitlab-config:
   gitlab-logs:
   gitlab-data:
+  runner-tokens:
+  k3s-data:
+  k3s-output:
   grafana-data:

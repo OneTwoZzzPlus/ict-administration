@@ -20,3 +20,5 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
 
 chmod 600 "$certs_dir/server.key"
 echo "Completed: $certs_dir"
+
+echo "Certificate changed: run nginx/trust-registry.sh and re-import it into the browser"

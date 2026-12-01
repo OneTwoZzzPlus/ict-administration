@@ -5,6 +5,8 @@ nginx['listen_https'] = false
 puma['worker_processes'] = 0
 sidekiq['concurrency'] = 10
 
+gitlab_rails['initial_root_password'] = ENV['GITLAB_ROOT_PASSWORD']
+
 gitlab_rails['omniauth_enabled'] = true
 gitlab_rails['omniauth_allow_single_sign_on'] = ['openid_connect']
 gitlab_rails['omniauth_block_auto_created_users'] = false
