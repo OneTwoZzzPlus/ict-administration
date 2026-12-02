@@ -1,0 +1,34 @@
+groups:
+    - name: nginx
+      rules:
+          - alert: NginxDown
+            expr: up{job="nginx"} == 0 or nginx_up == 0
+            for: 2m
+            labels:
+                severity: critical
+            annotations:
+                summary: "Nginx или экспортер недоступны"
+                description: "Prometheus не может получить метрики Nginx в течение 2 минут. Проксирование запросов может быть нарушено."
+
+          - alert: NginxHigh5xxRate
+            expr: |
+                100 * (
+                  sum(rate(nginx_http_response_count_total{status=~"5.."}[5m]))
+                  /
+                  clamp_min(sum(rate(nginx_http_response_count_total[5m])), 1)
+                ) > 5
+            for: 5m
+            labels:
+                severity: warning
+            annotations:
+                summary: "Доля ответов 5xx в Nginx выше 5%"
+                description: 'Текущая доля ошибок 5xx составляет {{ $value | printf "%.1f" }}% за последние 5 минут.'
+
+          - alert: NginxHighRequestRate
+            expr: sum(rate(nginx_http_requests_total[2m])) > 100
+            for: 2m
+            labels:
+                severity: warning
+            annotations:
+                summary: "Неожиданно высокий RPS на Nginx"
+                description: 'Текущий поток запросов: {{ $value | printf "%.1f" }} req/s (порог: 100 req/s).'

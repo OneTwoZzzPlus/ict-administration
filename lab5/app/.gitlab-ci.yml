@@ -1,0 +1,66 @@
+stages:
+  - check
+  - build
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+.pip-cache:
+  cache:
+    key:
+      files:
+        - requirements.txt
+        - requirements-dev.txt
+    paths:
+      - .cache/pip
+
+lint:
+  stage: check
+  tags: [static]
+  image: python:3.12-slim
+  extends: .pip-cache
+  script:
+    - pip install ruff==0.8.4
+    - ruff check .
+
+audit:
+  stage: check
+  tags: [dynamic]
+  image: python:3.12-slim
+  extends: .pip-cache
+  allow_failure: true
+  script:
+    - pip install pip-audit
+    - pip-audit -r requirements.txt
+
+test:
+  stage: check
+  tags: [dynamic]
+  image: python:${PYTHON_VERSION}-slim
+  extends: .pip-cache
+  parallel:
+    matrix:
+      - PYTHON_VERSION: ["3.10", "3.11", "3.12", "3.13"]
+  script:
+    - pip install -r requirements.txt -r requirements-dev.txt
+    - pytest tests.py -v
+
+build:
+  stage: build
+  tags: [static]
+  image: docker:27-cli
+  needs:
+    - lint
+    - job: test
+      parallel:
+        matrix:
+          - PYTHON_VERSION: ["3.10", "3.11", "3.12", "3.13"]
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE:latest"
+        docker push "$CI_REGISTRY_IMAGE:latest"
+      fi

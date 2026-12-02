@@ -1,0 +1,104 @@
+# Стенд сравнения раннеров: в каждом этапе одна и та же задача идёт дважды,
+# на статическом и на динамическом раннере. Этапы работают как барьер, поэтому обе
+# версии стартуют одновременно, и их можно честно сравнивать по Queued и Duration.
+
+stages:
+  - lint
+  - test
+  - audit
+  - build
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+# ---------- общие куски ----------
+
+.static:
+  tags: [static]
+
+.dynamic:
+  tags: [dynamic]
+
+.pip-cache:
+  cache:
+    key:
+      files:
+        - requirements.txt
+        - requirements-dev.txt
+    paths:
+      - .cache/pip
+
+# ---------- lint ----------
+
+.lint:
+  stage: lint
+  image: python:3.12-slim
+  extends: .pip-cache
+  script:
+    - pip install ruff==0.8.4
+    - ruff check .
+
+lint:static:
+  extends: [.lint, .static]
+
+lint:dynamic:
+  extends: [.lint, .dynamic]
+
+# ---------- test (матрица) ----------
+
+.test:
+  stage: test
+  image: python:${PYTHON_VERSION}-slim
+  extends: .pip-cache
+  parallel:
+    matrix:
+      - PYTHON_VERSION: ["3.10", "3.11", "3.12", "3.13"]
+  script:
+    - pip install -r requirements.txt -r requirements-dev.txt
+    - pytest tests.py -v
+
+test:static:
+  extends: [.test, .static]
+
+test:dynamic:
+  extends: [.test, .dynamic]
+
+# ---------- audit ----------
+
+.audit:
+  stage: audit
+  image: python:3.12-slim
+  extends: .pip-cache
+  allow_failure: true
+  script:
+    - pip install pip-audit
+    - pip-audit -r requirements.txt
+
+audit:static:
+  extends: [.audit, .static]
+
+audit:dynamic:
+  extends: [.audit, .dynamic]
+
+# ---------- build (без push: сравниваем только сборку) ----------
+
+build:static:
+  stage: build
+  extends: .static
+  image: docker:27-cli
+  # docker.sock хоста: сборка использует кэш слоёв демона
+  script:
+    - docker build -t "bench:$CI_COMMIT_SHORT_SHA" .
+
+build:dynamic:
+  stage: build
+  extends: .dynamic
+  # docker.sock у динамического раннера нет, поэтому собираем без демона (Kaniko).
+  # Это другой сборщик и без кэша слоёв: сравнение приблизительное.
+  # allow_failure: если образ Kaniko недоступен, пайплайн всё равно завершится.
+  allow_failure: true
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
+  script:
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile "$CI_PROJECT_DIR/Dockerfile" --no-push

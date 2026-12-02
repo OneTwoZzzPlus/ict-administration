@@ -1,0 +1,238 @@
+name: lab5
+
+services:
+  nginx:
+    image: nginx:1.31.10-alpine
+    container_name: nginx
+    command:
+      [
+        "/bin/sh",
+        "-c",
+        "rm -f /var/log/nginx/metrics-access.log && : > /var/log/nginx/metrics-access.log && exec /docker-entrypoint.sh nginx -g 'daemon off;'",
+      ]
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      default:
+        ipv4_address: 172.30.0.10
+        aliases:
+          - app.local
+          - keycloak.local
+          - gitlab.local
+          - registry.gitlab.local
+          - grafana.local
+          - alertmanager.local
+      ci:
+        ipv4_address: 172.31.0.10
+        aliases:
+          - gitlab.local
+          - registry.gitlab.local
+    volumes:
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+      - nginx-logs:/var/log/nginx
+
+  app:
+    build: ./app
+    container_name: app
+    volumes:
+      - app-data:/data
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    container_name: keycloak
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+      KC_HOSTNAME: https://keycloak.local
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      KC_HTTP_MANAGEMENT_PORT: "9000"
+      GITLAB_OIDC_SECRET: ${GITLAB_OIDC_SECRET}
+      GRAFANA_OIDC_SECRET: ${GRAFANA_OIDC_SECRET}
+      TEST_USER_USERNAME: ${TEST_USER_USERNAME}
+      TEST_USER_PASSWORD: ${TEST_USER_PASSWORD}
+      TEST_USER_FIRST_NAME: ${TEST_USER_FIRST_NAME}
+      TEST_USER_LAST_NAME: ${TEST_USER_LAST_NAME}
+    volumes:
+      - ./keycloak/realm-lab.json:/opt/keycloak/data/import/realm-lab.json:ro
+
+  gitlab:
+    image: gitlab/gitlab-ce:19.6.2-ce.0
+    container_name: gitlab
+    shm_size: 256m
+    environment:
+      GITLAB_OMNIBUS_CONFIG: "from_file('/etc/omnibus_config.rb')"
+      GITLAB_OIDC_SECRET: ${GITLAB_OIDC_SECRET}
+      GITLAB_ROOT_PASSWORD: ${GITLAB_ROOT_PASSWORD}
+    volumes:
+      - ./nginx/certs/server.crt:/etc/gitlab/trusted-certs/lab.crt
+      - ./gitlab/gitlab.rb:/etc/omnibus_config.rb:ro
+      - gitlab-config:/etc/gitlab
+      - gitlab-logs:/var/log/gitlab
+      - gitlab-data:/var/opt/gitlab
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/-/readiness"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
+
+  runners-bootstrap:
+    image: docker:27-cli
+    container_name: runners-bootstrap
+    user: root # access to docker.sock and volume
+    network_mode: none
+    entrypoint: ["/bin/sh", "/runners/bootstrap.sh"]
+    volumes:
+      - ./runners:/runners:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner-tokens:/tokens
+    depends_on:
+      nginx:
+        condition: service_started
+      gitlab:
+        condition: service_healthy
+    restart: "no"
+
+  gitlab-runner-static:
+    image: gitlab/gitlab-runner:alpine-v19.5.3
+    container_name: gitlab-runner-static
+    networks: [ci]
+    entrypoint: ["/bin/sh", "/runners/entrypoint.sh"]
+    environment:
+      RUNNER_TOKEN_FILE: /tokens/static
+      CONFIG_TEMPLATE: /runners/static.toml
+    volumes:
+      - ./runners:/runners:ro
+      - ./nginx/certs/server.crt:/etc/gitlab-runner/certs/gitlab.local.crt:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner-tokens:/tokens:ro
+    depends_on:
+      runners-bootstrap:
+        condition: service_completed_successfully
+
+  k3s:
+    image: rancher/k3s:v1.37.2-k3s1
+    container_name: k3s
+    networks: [ci]
+    privileged: true
+    command: server --disable traefik --disable metrics-server --tls-san k3s
+    environment:
+      K3S_KUBECONFIG_OUTPUT: /output/kubeconfig.yaml
+      K3S_KUBECONFIG_MODE: "644"
+    tmpfs:
+      - /run
+      - /var/run
+    volumes:
+      - k3s-data:/var/lib/rancher/k3s
+      - k3s-output:/output
+
+  gitlab-runner-k8s:
+    image: gitlab/gitlab-runner:alpine-v19.5.3
+    container_name: gitlab-runner-k8s
+    networks: [ci]
+    entrypoint: ["/bin/sh", "/runners/entrypoint.sh"]
+    environment:
+      RUNNER_TOKEN_FILE: /tokens/dynamic
+      CONFIG_TEMPLATE: /runners/k8s.toml
+      K3S_KUBECONFIG: /k3s-output/kubeconfig.yaml
+    volumes:
+      - ./runners:/runners:ro
+      - ./nginx/certs/server.crt:/etc/gitlab-runner/certs/gitlab.local.crt:ro
+      - runner-tokens:/tokens:ro
+      - k3s-output:/k3s-output:ro
+    depends_on:
+      runners-bootstrap:
+        condition: service_completed_successfully
+      k3s:
+        condition: service_started
+
+  grafana:
+    image: grafana/grafana:13.2
+    container_name: grafana
+    environment:
+      GF_LOG_LEVEL: warn
+      GF_SERVER_ROOT_URL: https://grafana.local
+      GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD}
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: Keycloak
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: grafana
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: ${GRAFANA_OIDC_SECRET}
+      GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://keycloak.local/realms/lab/protocol/openid-connect/auth
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: https://keycloak.local/realms/lab/protocol/openid-connect/token
+      GF_AUTH_GENERIC_OAUTH_API_URL: https://keycloak.local/realms/lab/protocol/openid-connect/userinfo
+      GF_AUTH_GENERIC_OAUTH_TLS_CLIENT_CA: /etc/grafana/certs/server.crt
+      GF_AUTH_GENERIC_OAUTH_LOGIN_ATTRIBUTE_PATH: preferred_username
+      GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      GF_AUTH_GENERIC_OAUTH_ALLOW_SIGN_UP: "true"
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "'Admin'"
+    volumes:
+      - ./monitoring/grafana-datasource.yml:/etc/grafana/provisioning/datasources/grafana-datasource.yml:ro
+      - ./monitoring/grafana-dashboard.yml:/etc/grafana/provisioning/dashboards/grafana-dashboard.yml:ro
+      - ./monitoring/dashboards:/var/lib/grafana/dashboards
+      - ./nginx/certs/server.crt:/etc/grafana/certs/server.crt:ro
+      - grafana-data:/var/lib/grafana
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:1.5.1
+    container_name: nginx-exporter
+    command:
+      - "--nginx.scrape-uri=http://nginx:8080/stub_status"
+    depends_on:
+      - nginx
+
+  nginxlog-exporter:
+    image: quay.io/martinhelmich/prometheus-nginxlog-exporter:v1.11.0
+    container_name: nginxlog-exporter
+    command:
+      - "-config-file=/etc/nginxlog-exporter.hcl"
+    volumes:
+      - ./monitoring/nginxlog-exporter.hcl:/etc/nginxlog-exporter.hcl:ro
+      - nginx-logs:/var/log/nginx:ro
+    depends_on:
+      - nginx
+
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    container_name: prometheus
+    volumes:
+      - prometheus-data:/prometheus
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.1
+    container_name: alertmanager
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  ci:
+    ipam:
+      config:
+        - subnet: 172.31.0.0/24
+
+volumes:
+  app-data:
+  gitlab-config:
+  gitlab-logs:
+  gitlab-data:
+  runner-tokens:
+  k3s-data:
+  k3s-output:
+  grafana-data:
+  prometheus-data:
+  nginx-logs:
