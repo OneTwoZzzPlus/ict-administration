@@ -29,7 +29,7 @@
 > nginx/trust-registry.sh
 > ```
 >
-> Загрузите crt в браузер, например, <chrome://settings/certificates>:
+> Загрузите crt в браузер, например, в `chrome://settings/certificates`
 >
 > Запустите стенд:
 >
@@ -129,7 +129,7 @@ sequenceDiagram
 Ни GitLab, ни Grafana не проверяют пароли сами. Они доверяют Keycloak на трёх основаниях:
 
 - Каждый сервис знает, где находится Keycloak, и принимает подтверждение входа только оттуда.
-- У gitlab и grafana есть свои client_id и секрет, общий с Keycloak (GITLAB_OIDC_SECRET, GRAFANA_OIDC_SECRET).
+- У gitlab и grafana есть свои client_id и секреты, согласованные с Keycloak (GITLAB_OIDC_SECRET, GRAFANA_OIDC_SECRET).
 - Keycloak возвращает пользователя только на адрес, указанный в client, поэтому код нельзя перенаправить на чужой адрес.
 
 ### Демонстрация единого входа
@@ -215,7 +215,7 @@ flowchart LR
 
 > _Cплошные стрелки - путь запросов от браузера, пунктирные - GitLab и Grafana._
 
-Сперва, настроим стенд в [`docker-compose.yml`](./docker-compose.yml).
+Сперва настроим стенд в [`docker-compose.yml`](./docker-compose.yml).
 Добавим nginx, привяжем к нему все `*.local` адреса.
 Переведем все пути Keycloak на корректные `https://*.local` через nginx, в том числе в конфигурациях
 [`gitlab/gitlab.rb`](./gitlab/gitlab.rb) и [`keycloak/realm-lab.json`](./keycloak/realm-lab.json).
@@ -261,7 +261,7 @@ nginx/
 └── gen-certs.sh
 ```
 
-Все сервисы настроены одинаково, используют общие настройки proxy и tls из [`nginx/snippets/`](./nginx/snippets/).
+Все сервисы настроены одинаково и используют общие настройки proxy и tls из [`nginx/snippets/`](./nginx/snippets/).
 Для примера рассмотрим [`nginx/conf.d/app.conf`](./nginx/conf.d/app.conf).
 
 ```nginx
@@ -284,7 +284,7 @@ server {
 
 > [!WARNING]
 > Nginx падает на этапе запуска контейнера `failed to bind host port 0.0.0.0:80/tcp: address already in use`.
-> Порт 80 занят. Смотрим использование портов: предустановленный Apache украл 80 порт.
+> Порт 80 занят. Смотрим использование портов: предустановленный Apache украл порт 80.
 > Казним сервис apache2 на хосте: `systemctl stop apache2 && systemctl disable apache2`.
 
 Итерация 2
@@ -374,18 +374,18 @@ location ~ ^/admin(/|$) {
 
 ![2-admin-allow](./graphics/2-admin-allow.png)
 
-Открываем с виртуальной машины, записав в `/etc/hosts` строку `192.168.56.1 gitlab.local` - блокирует.
+Открываем с виртуальной машины, записав в `/etc/hosts` строку `192.168.56.1 gitlab.local` - доступ блокируется.
 
 ![2-admin-deny](./graphics/2-admin-deny.png)
 
 Nginx закрывает соединения с внешних адресов с ошибкой 403.
 
 > [!WARNING]
-> На тестах с другого хоста случилась интересная ситуация, стоившая мне получаса разирательств.
+> На тестах с другого хоста случилась интересная ситуация, стоившая мне получаса разбирательств.
 >
-> Я запускаю первую попавшуюся **виртуалку** с настроенной виртуально сетью vboxnet0 до хоста и **вдруг приложение перестает открываться**.
+> Я запускаю первую попавшуюся **виртуалку** с настроенной виртуальной сетью vboxnet0 до хоста и **вдруг приложение перестает открываться**.
 > Оказалось, у меня на хосте все это время не мог подняться k3s, потому что он ждал возвращения той самой сети vboxnet0.
-> Как только сеть и запущенная виртуалка с k3s-agent поднялась, а я перезагрузил nginx контейнер, **k3s перехватил порты**.
+> Как только сеть и запущенная виртуалка с k3s-agent поднялась, а я перезагрузил контейнер Nginx, **k3s перехватил порты**.
 > Стартовал умиравший k3s кластер, вытеснив стенд с лабой с портов на 0.0.0.0!
 >
 > До чего живучий этот kubernetes...
@@ -427,7 +427,7 @@ location = /realms/lab/login-actions/authenticate {
 
 > В Keycloak защита от перебора по умолчанию выключена, поэтому лимит в nginx остаётся единственным барьером на пути подбора паролей.
 
-Проверяем rate limiting, сделаем нескеолько запросов, типа "перебираем пароль".
+Проверяем rate limiting: сделаем несколько запросов, типа "перебираем пароль".
 Спустя несколько запросов ошибка формата запроса 422 превращается в 429 (too many requests).
 
 ![2-rate-limiting](./graphics/2-rate-limiting.png)
@@ -580,7 +580,7 @@ done
 
 #### Конфигурация runners
 
-Далее настроим [`runners/entrypoint.sh`](./runners/entrypoint.sh) скрипт для _запуска контейнеров_ runners, который подставляет из переменных окружения пути к токенам gitlab и подменяет сетевой адрес кластера k3s.
+Далее настроим скрипт [`runners/entrypoint.sh`](./runners/entrypoint.sh) для _запуска контейнеров_ runners, который подставляет из переменных окружения пути к токенам gitlab и подменяет сетевой адрес кластера k3s.
 
 ```bash
 #!/bin/sh
@@ -602,7 +602,7 @@ fi
 exec gitlab-runner run --working-directory=/home/gitlab-runner
 ```
 
-Для самих runners используется стандартная toml конфигурация [`runners/static.toml`](./runners/static.toml) и [`runners/k8s.toml`](./runners/k8s.toml).
+Для самих runners используется стандартная TOML-конфигурация [`runners/static.toml`](./runners/static.toml) и [`runners/k8s.toml`](./runners/k8s.toml).
 
 #### Bootstrap раннеров в Gitlab
 
@@ -617,8 +617,8 @@ exec gitlab-runner run --working-directory=/home/gitlab-runner
 - удаляет токен администратора,
 - сохраняет в том `runner-tokens` полученные токены.
 
-Ставим на GitLab healthcheck, пароль root пользователя.
-Заворачиваем bootstrap-скрипт в `runners-bootstrap` контейнер без сети, с доступом `docker.sock`, в зависимости указываем здоровый GitLab.
+Ставим на GitLab healthcheck, задаём пароль пользователя root.
+Заворачиваем bootstrap-скрипт в `runners-bootstrap` контейнер без сети, с доступом `docker.sock`, в зависимостях указываем здоровый GitLab.
 
 > [!WARNING]
 > Пароль root gitlab несколько раз не давал запустить конфигурацию: то короткий, то без нужных символов.
@@ -649,11 +649,11 @@ exec gitlab-runner run --working-directory=/home/gitlab-runner
 > [!NOTE]
 > Так как локальный репозиторий и репозиторий с лабой пересекаются, мной было придумано следующее решение.
 > Добавляем в `.gitignore` директорию `workspace/`. Пишем скрипт отправки изменений в локальный репозиторий [`scripts/publish-app.sh`](./scripts/publish-app.sh).
-> Скрит зеркалирует содержимое `app/` в `workspace/`, коммитит и отправляет в gitlab.local.
+> Скрипт зеркалирует содержимое `app/` в `workspace/`, коммитит и отправляет в gitlab.local.
 
 Напишем пайплан [`app/.gitlab-ci.yml`](./app/.gitlab-ci.yml)
 
-Зафиксируем и отправим изменения в репозиторий `scripts/publish-app.sh "Added pipeline"`, запуститься pipline.
+Зафиксируем и отправим изменения в репозиторий `scripts/publish-app.sh "Added pipeline"`, запуститься pipeline.
 
 ![3-pipeline](./graphics/3-pipeline.png)
 
@@ -735,18 +735,18 @@ scripts/bench.sh --cold
 - Test масштабируется лучше на dynamic — не подтверждена. Static быстрее во всех трёх прогонах: 44–57 с против 61–70 с. Меньшее ожидание у dynamic не компенсирует долгое выполнение — pull образа и отсутствие кеша зависимостей.
 - Cold/warm существенно влияет — подтверждена. Прежде всего на build static: 99.1 с на cold против 2.5–2.7 с на warm (~37×) за счёт кеша слоёв Docker. Dynamic от кеша не зависит и показывает 31–56 с во всех прогонах — разница в пределах шума. Stage audit при этом штатно упал с кодом 1 на обоих runner'ах (pip-audit нашёл уязвимости), что подтвердило воспроизводимость результата на обеих инфраструктурах.
 
-**В итоге** для небольшого проекта на одном узле static runner быстрее и стабильнее на lint, test и build. Dynamic (k8s + kaniko) оправдан при высоком параллелизме и требованиях изоляции, но без registry-cache для kaniko и кеша зависимостей его выигрыш не реализуется.
+**В итоге** для небольшого проекта на одном узле static runner быстрее и стабильнее на lint, test и build. Dynamic (k8s + kaniko) оправдан при высоком параллелизме и требованиях к изоляции, но без registry-cache для kaniko и кеша зависимостей его выигрыш не реализуется.
 
 ## Часть 4 — Мониторинг
 
-Для интеграции мониторинга, сбор метрик с Nginx, KeyCloak, GitLab, а также алертов и Alertmanager с доступом только в локальной сети:
+Для интеграции мониторинга, сбор метрик с Nginx, Keycloak, GitLab, а также алертов и Alertmanager с доступом только в локальной сети:
 
 - добавляем в `/etc/hosts` и скрипт генерации сертификатов [`nginx/gen-certs.sh`](./nginx/gen-certs.sh) адрес `alertmanager.local`;
 - в [`docker-compose.yml`](./docker-compose.yml) добавляем `alertmanager`, `prometheus`, `nginx-exporter` и `nginxlog-exporter`, в `nginx` добавляем алиас на `alertmanager.local` в сети `default`, в переменных `keycloak` активируем отдачу метрик;
 - в конфигурации GitLab [`gitlab/gitlab.rb`](./gitlab/gitlab.rb) активируем отдачу метрик;
-- в конфигурацию Nginx [`nginx/conf.d/`](./nginx/conf.d/) добавляем правила для `alertmanager.local` и отдачи состояния для экспортера `nginx:8000/stub_status`;
+- в конфигурацию Nginx [`nginx/conf.d/`](./nginx/conf.d/) добавляем правила для `alertmanager.local` и отдачи состояния для экспортера `nginx:8080/stub_status`;
 - в конфигурации nginxlog-exporter [`monitoring/nginxlog-exporter.hcl`](./monitoring/nginxlog-exporter.hcl) описываем собираемые из логов Nginx метрики;
-- в конфигурации Prometheus [`monitoring/prometheus.yml`](./monitoring/prometheus.yml) устанавливаем сбор метрик от всех трех источников: Nginx, KeyCloak, GitLab;
+- в конфигурации Prometheus [`monitoring/prometheus.yml`](./monitoring/prometheus.yml) устанавливаем сбор метрик от всех трех источников: Nginx, Keyсloak, GitLab;
 - в конфигурации Grafana [`monitoring/grafana-datasource.yml`](./monitoring/grafana-datasource.yml) настроена связь с Prometheus, в [`monitoring/grafana-dashboard.yml`](./monitoring/grafana-dashboard.yml) директория с дашбордами [`monitoring/dashboards/`](./monitoring/dashboards/);
 - в конфигурации Alertmanager [`monitoring/alertmanager.yml`](./monitoring/alertmanager.yml) настроены правила агрегации алертов;
 - в конфигурации [`alert-rules.yml`](./monitoring/alert-rules.yml) настроены правила алертов.
@@ -760,11 +760,11 @@ scripts/bench.sh --cold
 ![4-nginx](./graphics/4-nginx.png)
 
 > [!WARNING]
-> Казалось бы, финишная прямая, просто ставим экспортер на nginx и собираем метрики со всех сервисов.
-> Однако, чтобы получать метрики по статусам ответов, пришлось ставить nginx-LOGexporter, который собтрает метрики по логам.
+> Казалось бы, финишная прямая: просто ставим экспортер на nginx и собираем метрики со всех сервисов.
+> Однако, чтобы получать метрики по статусам ответов, пришлось ставить nginx-LOGexporter, который собирает метрики по логам.
 > И, конечно, сразу ничего не получилось: экспортер ни в какую не читал структурированные json логи, пришлось перейти на текстовые.
 
-Далее напишем алерты, конечно же, для Nginx (не зря же мучались с его метриками).
+Далее напишем алерты, конечно же, для Nginx (не зря же мучились с его метриками).
 
 - `NginxDown` (critical). Prometheus не получает метрики nginx или экспортер сообщает `nginx_up = 0` дольше 2 минут. Nginx — единственный вход в GitLab, Keycloak и Grafana, поэтому снаружи перестаёт работать всё сразу, включая вход и раннеры, которые ходят в GitLab только через него.
 - `NginxHigh5xxRate` (warning). Доля ответов 5xx превышает 5% от всех за 5 минут. Сам nginx жив, но GitLab или Keycloak за ним отвечают ошибками (502/504): пользователи видят сбои, а пайплайны перестают получать задачи. Алерт доступности такое не ловит, потому что экспортер при этом отвечает.
@@ -775,3 +775,29 @@ scripts/bench.sh --cold
 ![4-alert](./graphics/4-alert.png)
 
 ## Выводы
+
+Впервые взглянув на задание лабораторной, я подумал, что у меня уйдёт максимум пара дней, ведь нужно всего лишь поднять несколько сервисов и связать их между собой. Однако реальность оказалась куда более интересной и захватывающей. Целых 4 дня я развертывал это чудо DevOps-инфраструктуры. Это настолько увлекло меня, что отступила аж сама осенняя хандра! Хотя, возможно, дело в том, что за эти четыре дня успела начаться зима.
+
+- В ходе работы я сначала поднял два сервиса (GitLab и Keycloak), затем настроил для них единый вход через Keycloak, что заставило настраивать хост и алиасы в сети докер на разрешение одинаковых между сетями имен `*.local`.
+- Эту небольшую систему спрятал снаружи за Nginx, настроил генерацию сертификатов и использование их в TLS-терминации Nginx. Разумеется, пришлось снова перенастраивать адреса и алиасы в Docker-сетях, чтобы все сервисы продолжили находить друг друга.
+- Настроил фильтрацию по адресам для чувствительных зон и rate limiting. Пока проверял работоспособность практически с виртуальной машины в виртуальной сети, случайно оживил k3s на хосте, который отобрал у nginx порты, а ведь, чтобы понять это, ушло немало времени.
+- Поднял статический раннер и динамический с k3s в контейнере для него. Изолировал их в отдельную Docker-сеть `ci`. Но не может быть все так просто, когда дело касается безопасности! Пришлось писать настройки доверия сертификатам GitLab со стороны Docker, перенастраивать фильтры у nginx, ведь браузер вдруг захотел стучаться в эту `ci` сеть, а не в `default`!
+- Далее всеми инструкциями в сети предлагалось вручную регистрировать раннеры, чему я также воспротивился и реализовал bootstrap контейнер, который регистрировал их на старте. Шаг влево, шаг вправо - расстрел! Пришлось ставить и ждать healthcheck на GitLab, затем обращаться по CLI через docker.sock, ведь по API получать токены не удалось. Целых три раза я ждал ~~запуска~~ падения GitLab, чтобы задать подходящий пароль root.
+- Написал пайплайн, прогнал его, всё исполняется, уязвимости находятся. Но ведь непонятно, что круче, статические или динамические раннеры? Поэтому я сгенерировал эксперимент, где каждая задача исполняется и там, и там, замерил результаты трех запусков. Получилось, что в рамках одной машины статический раннер работает быстрее. Да, у динамического есть и масштабируемость и изоляция, но накладные расходы на создание окружения и скачивание ~~половины интернета~~ кучи ресурсов перебили выгоду в скорости.
+- Наконец, просто собрал все метрики через Prometheus. Но нет же, с чего бы просто? Nginx просто так метрики не отдает - пришлось ставить парсер логов.
+
+Большая часть сервисов ранее мне была известна, но все же я впервые развернул GitLab и Keyсloak, изучил работу OpenID Connect, запарился со структурой конфигурации Nginx, развернул динамический раннер с k3s в контейнере для запуска джоб. Я попробовал на практике очень многое, а ведь на практику всегда времени не хватает!
+
+Мне понравилось. Если представится случай, обязательно посоветую эту лабу друзьям. Такие развлечения должны быть массовыми 😏.
+
+[![Linux](https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://www.linux.org/)
+[![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
+[![Bash](https://img.shields.io/badge/Bash-4EAA25?style=for-the-badge&logo=gnubash&logoColor=white)](https://www.gnu.org/software/bash/)
+[![NGINX](https://img.shields.io/badge/NGINX-009639?style=for-the-badge&logo=nginx&logoColor=white)](https://nginx.org/)
+[![GitLab](https://img.shields.io/badge/GitLab-FC6D26?style=for-the-badge&logo=gitlab&logoColor=white)](https://about.gitlab.com/)
+[![Keycloak](https://img.shields.io/badge/Keycloak-4D4D4D?style=for-the-badge&logo=keycloak&logoColor=white)](https://www.keycloak.org/)
+[![OpenID Connect](https://img.shields.io/badge/OpenID%20Connect-F78C40?style=for-the-badge&logo=openid&logoColor=white)](https://openid.net/connect/)
+[![GitLab CI/CD](https://img.shields.io/badge/GitLab%20CI%2FCD-FC6D26?style=for-the-badge&logo=gitlab&logoColor=white)](https://docs.gitlab.com/ee/ci/)
+[![k3s](https://img.shields.io/badge/k3s-FFC61C?style=for-the-badge&logo=k3s&logoColor=black)](https://k3s.io/)
+[![Prometheus](https://img.shields.io/badge/Prometheus-E6522C?style=for-the-badge&logo=prometheus&logoColor=white)](https://prometheus.io/)
+[![Grafana](https://img.shields.io/badge/Grafana-F46800?style=for-the-badge&logo=grafana&logoColor=white)](https://grafana.com/)
