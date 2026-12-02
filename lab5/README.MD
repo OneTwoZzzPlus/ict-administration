@@ -8,7 +8,7 @@
 > Добавьте в `/etc/hosts` машины следующую строку:
 >
 > ```txt
-> 127.0.0.1 keycloak.local gitlab.local registry.gitlab.local grafana.local app.local
+> 127.0.0.1 keycloak.local gitlab.local registry.gitlab.local grafana.local app.local alertmanager.local
 > ```
 >
 > Скопируйте и заполните `.env`:
@@ -736,3 +736,42 @@ scripts/bench.sh --cold
 - Cold/warm существенно влияет — подтверждена. Прежде всего на build static: 99.1 с на cold против 2.5–2.7 с на warm (~37×) за счёт кеша слоёв Docker. Dynamic от кеша не зависит и показывает 31–56 с во всех прогонах — разница в пределах шума. Stage audit при этом штатно упал с кодом 1 на обоих runner'ах (pip-audit нашёл уязвимости), что подтвердило воспроизводимость результата на обеих инфраструктурах.
 
 **В итоге** для небольшого проекта на одном узле static runner быстрее и стабильнее на lint, test и build. Dynamic (k8s + kaniko) оправдан при высоком параллелизме и требованиях изоляции, но без registry-cache для kaniko и кеша зависимостей его выигрыш не реализуется.
+
+## Часть 4 — Мониторинг
+
+Для интеграции мониторинга, сбор метрик с Nginx, KeyCloak, GitLab, а также алертов и Alertmanager с доступом только в локальной сети:
+
+- добавляем в `/etc/hosts` и скрипт генерации сертификатов [`nginx/gen-certs.sh`](./nginx/gen-certs.sh) адрес `alertmanager.local`;
+- в [`docker-compose.yml`](./docker-compose.yml) добавляем `alertmanager`, `prometheus`, `nginx-exporter` и `nginxlog-exporter`, в `nginx` добавляем алиас на `alertmanager.local` в сети `default`, в переменных `keycloak` активируем отдачу метрик;
+- в конфигурации GitLab [`gitlab/gitlab.rb`](./gitlab/gitlab.rb) активируем отдачу метрик;
+- в конфигурацию Nginx [`nginx/conf.d/`](./nginx/conf.d/) добавляем правила для `alertmanager.local` и отдачи состояния для экспортера `nginx:8000/stub_status`;
+- в конфигурации nginxlog-exporter [`monitoring/nginxlog-exporter.hcl`](./monitoring/nginxlog-exporter.hcl) описываем собираемые из логов Nginx метрики;
+- в конфигурации Prometheus [`monitoring/prometheus.yml`](./monitoring/prometheus.yml) устанавливаем сбор метрик от всех трех источников: Nginx, KeyCloak, GitLab;
+- в конфигурации Grafana [`monitoring/grafana-datasource.yml`](./monitoring/grafana-datasource.yml) настроена связь с Prometheus, в [`monitoring/grafana-dashboard.yml`](./monitoring/grafana-dashboard.yml) директория с дашбордами [`monitoring/dashboards/`](./monitoring/dashboards/);
+- в конфигурации Alertmanager [`monitoring/alertmanager.yml`](./monitoring/alertmanager.yml) настроены правила агрегации алертов;
+- в конфигурации [`alert-rules.yml`](./monitoring/alert-rules.yml) настроены правила алертов.
+
+Набросаем 3 дашборда под каждый сервис.
+
+![4-gitlab](./graphics/4-gitlab.png)
+
+![4-keycloak](./graphics/4-keycloak.png)
+
+![4-nginx](./graphics/4-nginx.png)
+
+> [!WARNING]
+> Казалось бы, финишная прямая, просто ставим экспортер на nginx и собираем метрики со всех сервисов.
+> Однако, чтобы получать метрики по статусам ответов, пришлось ставить nginx-LOGexporter, который собтрает метрики по логам.
+> И, конечно, сразу ничего не получилось: экспортер ни в какую не читал структурированные json логи, пришлось перейти на текстовые.
+
+Далее напишем алерты, конечно же, для Nginx (не зря же мучались с его метриками).
+
+- `NginxDown` (critical). Prometheus не получает метрики nginx или экспортер сообщает `nginx_up = 0` дольше 2 минут. Nginx — единственный вход в GitLab, Keycloak и Grafana, поэтому снаружи перестаёт работать всё сразу, включая вход и раннеры, которые ходят в GitLab только через него.
+- `NginxHigh5xxRate` (warning). Доля ответов 5xx превышает 5% от всех за 5 минут. Сам nginx жив, но GitLab или Keycloak за ним отвечают ошибками (502/504): пользователи видят сбои, а пайплайны перестают получать задачи. Алерт доступности такое не ловит, потому что экспортер при этом отвечает.
+- `NginxHighRequestRate` (warning). Поток запросов выше 100 req/s дольше 2 минут (в спокойном состоянии у нас около 1 req/s, в основном опрос раннеров). Это перебор паролей, сканирование или сорвавшийся клиент: грозит исчерпанием соединений и деградацией GitLab, а rate limiting из части 2 защищает только форму входа.
+
+Для проверки вызовем алерт `NginxHigh5xxRate`. Для этого уроним приложение `docker compose stop app` и поспамим запросами на `app.local` несколько минут, получая 502 ответы. Как и ожидалось, спустя 5 минут прилетел алерт!
+
+![4-alert](./graphics/4-alert.png)
+
+## Выводы

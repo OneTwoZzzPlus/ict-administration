@@ -1,0 +1,190 @@
+{
+    "uid": "lab5-gitlab",
+    "title": "Lab5 — GitLab",
+    "tags": ["lab5", "gitlab", "ci"],
+    "timezone": "browser",
+    "schemaVersion": 39,
+    "refresh": "10s",
+    "time": { "from": "now-1h", "to": "now" },
+    "panels": [
+        {
+            "id": 1,
+            "type": "stat",
+            "title": "Workhorse Target",
+            "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "fieldConfig": {
+                "defaults": {
+                    "mappings": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "0": { "text": "DOWN", "color": "red" },
+                                "1": { "text": "UP", "color": "green" }
+                            }
+                        }
+                    ],
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            { "color": "red", "value": null },
+                            { "color": "green", "value": 1 }
+                        ]
+                    }
+                }
+            },
+            "targets": [
+                { "expr": "max(up{job=\"gitlab-workhorse\"})", "refId": "A" }
+            ]
+        },
+        {
+            "id": 2,
+            "type": "stat",
+            "title": "GitLab Exporter Target",
+            "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "fieldConfig": {
+                "defaults": {
+                    "mappings": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "0": { "text": "DOWN", "color": "red" },
+                                "1": { "text": "UP", "color": "green" }
+                            }
+                        }
+                    ],
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            { "color": "red", "value": null },
+                            { "color": "green", "value": 1 }
+                        ]
+                    }
+                }
+            },
+            "targets": [
+                { "expr": "max(up{job=\"gitlab-exporter\"})", "refId": "A" }
+            ]
+        },
+        {
+            "id": 3,
+            "type": "stat",
+            "title": "Workhorse RPS",
+            "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "fieldConfig": {
+                "defaults": { "unit": "reqps", "decimals": 2 }
+            },
+            "targets": [
+                {
+                    "expr": "sum(rate(gitlab_workhorse_http_requests_total[1m]))",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 4,
+            "type": "stat",
+            "title": "Sidekiq Queue Size",
+            "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "none",
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            { "color": "green", "value": null },
+                            { "color": "yellow", "value": 50 },
+                            { "color": "red", "value": 200 }
+                        ]
+                    }
+                }
+            },
+            "targets": [
+                {
+                    "expr": "sum(sidekiq_queue_size) or vector(0)",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 5,
+            "type": "timeseries",
+            "title": "Workhorse HTTP Requests by Code",
+            "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "fieldConfig": {
+                "defaults": { "unit": "reqps" }
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "calcs": ["mean", "max"]
+                }
+            },
+            "targets": [
+                {
+                    "expr": "sum by (code) (rate(gitlab_workhorse_http_requests_total[1m]))",
+                    "legendFormat": "HTTP {{code}}",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 6,
+            "type": "timeseries",
+            "title": "Workhorse In-Flight Requests",
+            "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "fieldConfig": {
+                "defaults": { "unit": "none" }
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "calcs": ["last", "max"]
+                }
+            },
+            "targets": [
+                {
+                    "expr": "sum by (route) (gitlab_workhorse_http_in_flight_requests)",
+                    "legendFormat": "{{route}}",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 7,
+            "type": "timeseries",
+            "title": "Sidekiq Jobs Rate",
+            "gridPos": { "h": 8, "w": 24, "x": 0, "y": 13 },
+            "datasource": { "type": "prometheus", "uid": "prometheus" },
+            "fieldConfig": {
+                "defaults": { "unit": "ops" }
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "calcs": ["mean", "max"]
+                }
+            },
+            "targets": [
+                {
+                    "expr": "sum(rate(sidekiq_jobs_completed_total[1m]))",
+                    "legendFormat": "completed / s",
+                    "refId": "A"
+                },
+                {
+                    "expr": "sum(rate(sidekiq_jobs_failed_total[1m]))",
+                    "legendFormat": "failed / s",
+                    "refId": "B"
+                }
+            ]
+        }
+    ]
+}

@@ -16,7 +16,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
   -keyout "$certs_dir/server.key" \
   -out "$certs_dir/server.crt" \
   -subj "/CN=gitlab.local" \
-  -addext "subjectAltName=DNS:gitlab.local,DNS:registry.gitlab.local,DNS:keycloak.local,DNS:grafana.local,DNS:app.local"
+  -addext "subjectAltName=DNS:gitlab.local,DNS:registry.gitlab.local,DNS:keycloak.local,DNS:grafana.local,DNS:app.local,DNS:alertmanager.local"
 
 chmod 600 "$certs_dir/server.key"
 echo "Completed: $certs_dir"

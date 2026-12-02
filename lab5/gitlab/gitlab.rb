@@ -10,7 +10,6 @@ registry_nginx['proxy_set_headers'] = {
   'X-Forwarded-Ssl'   => 'on'
 }
 
-
 puma['worker_processes'] = 0
 sidekiq['concurrency'] = 10
 
@@ -49,3 +48,10 @@ gitlab_rails['omniauth_providers'] = [
     }
   }
 ]
+
+gitlab_rails['monitoring_whitelist'] = ['127.0.0.0/8', '172.30.0.0/24']
+
+gitlab_workhorse['prometheus_listen_addr'] = "0.0.0.0:9229"
+gitlab_exporter['enable'] = true
+gitlab_exporter['listen_address'] = '0.0.0.0'
+gitlab_exporter['listen_port'] = '9168'

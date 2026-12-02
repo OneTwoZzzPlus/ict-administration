@@ -4,6 +4,12 @@ services:
   nginx:
     image: nginx:1.31.10-alpine
     container_name: nginx
+    command:
+      [
+        "/bin/sh",
+        "-c",
+        "rm -f /var/log/nginx/metrics-access.log && : > /var/log/nginx/metrics-access.log && exec /docker-entrypoint.sh nginx -g 'daemon off;'",
+      ]
     ports:
       - "80:80"
       - "443:443"
@@ -16,6 +22,7 @@ services:
           - gitlab.local
           - registry.gitlab.local
           - grafana.local
+          - alertmanager.local
       ci:
         ipv4_address: 172.31.0.10
         aliases:
@@ -25,6 +32,7 @@ services:
       - ./nginx/snippets:/etc/nginx/snippets:ro
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
       - ./nginx/certs:/etc/nginx/certs:ro
+      - nginx-logs:/var/log/nginx
 
   app:
     build: ./app
@@ -42,6 +50,8 @@ services:
       KC_HOSTNAME: https://keycloak.local
       KC_PROXY_HEADERS: xforwarded
       KC_HTTP_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      KC_HTTP_MANAGEMENT_PORT: "9000"
       GITLAB_OIDC_SECRET: ${GITLAB_OIDC_SECRET}
       GRAFANA_OIDC_SECRET: ${GRAFANA_OIDC_SECRET}
       TEST_USER_USERNAME: ${TEST_USER_USERNAME}
@@ -164,8 +174,46 @@ services:
       GF_AUTH_GENERIC_OAUTH_ALLOW_SIGN_UP: "true"
       GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "'Admin'"
     volumes:
+      - ./monitoring/grafana-datasource.yml:/etc/grafana/provisioning/datasources/grafana-datasource.yml:ro
+      - ./monitoring/grafana-dashboard.yml:/etc/grafana/provisioning/dashboards/grafana-dashboard.yml:ro
+      - ./monitoring/dashboards:/var/lib/grafana/dashboards
       - ./nginx/certs/server.crt:/etc/grafana/certs/server.crt:ro
       - grafana-data:/var/lib/grafana
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:1.5.1
+    container_name: nginx-exporter
+    command:
+      - "--nginx.scrape-uri=http://nginx:8080/stub_status"
+    depends_on:
+      - nginx
+
+  nginxlog-exporter:
+    image: quay.io/martinhelmich/prometheus-nginxlog-exporter:v1.11.0
+    container_name: nginxlog-exporter
+    command:
+      - "-config-file=/etc/nginxlog-exporter.hcl"
+    volumes:
+      - ./monitoring/nginxlog-exporter.hcl:/etc/nginxlog-exporter.hcl:ro
+      - nginx-logs:/var/log/nginx:ro
+    depends_on:
+      - nginx
+
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    container_name: prometheus
+    volumes:
+      - prometheus-data:/prometheus
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.1
+    container_name: alertmanager
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
 
 networks:
   default:
@@ -186,3 +234,5 @@ volumes:
   k3s-data:
   k3s-output:
   grafana-data:
+  prometheus-data:
+  nginx-logs:
